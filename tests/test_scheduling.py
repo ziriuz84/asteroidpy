@@ -1476,20 +1476,20 @@ def _planner_opposed_nights_forecast() -> list[dict[str, Any]]:
 
     return [
         # night of 2026-09-26, window [26 17:30, 27 04:30)
-        _planner_tp(18, 8, 4, 8),
-        _planner_tp(21, 8, 4, 8),
-        _planner_tp(24, 8, 4, 8),
-        _planner_tp(27, 8, 4, 8),
+        _planner_tp(18, 8, 4, 1),
+        _planner_tp(21, 8, 4, 1),
+        _planner_tp(24, 8, 4, 1),
+        _planner_tp(27, 8, 4, 1),
         # daytime 27
         _planner_tp(30, 1, 1, 1),
         _planner_tp(33, 1, 1, 1),
         _planner_tp(36, 1, 1, 1),
         _planner_tp(39, 1, 1, 1),
         # night of 2026-09-27, window [27 17:30, 28 04:30)
-        _planner_tp(42, 1, 1, 1),
-        _planner_tp(45, 1, 1, 1),
-        _planner_tp(48, 1, 1, 1),
-        _planner_tp(51, 1, 1, 1),
+        _planner_tp(42, 1, 1, 8),
+        _planner_tp(45, 1, 1, 8),
+        _planner_tp(48, 1, 1, 8),
+        _planner_tp(51, 1, 1, 8),
         # daytime 28
         _planner_tp(54, 8, 4, 8),
         _planner_tp(57, 8, 4, 8),
@@ -1535,6 +1535,20 @@ def test_best_nights_weights_override_changes_the_ranking(
     # Weights are normalized, so a single factor scores on its own.
     assert cloud_only[0]["score"] == pytest.approx(100 * (1 - 3.0 / 100))
     assert transparency_only[0]["score"] == pytest.approx(100.0)
+    assert transparency_only[1]["score"] == pytest.approx(0.0)
+
+
+def test_best_nights_missing_transparency_keeps_low_score(
+    monkeypatch, fresh_config, sch
+):
+    point = _planner_tp(18, 1, 1, 1)
+    del point["transparency"]
+    _patch_planner_forecast(monkeypatch, sch, [point])
+
+    nights = sch.best_nights(
+        fresh_config, weights={"cloud": 0, "seeing": 0, "transparency": 1, "moon": 0}
+    )
+    assert nights[0]["score"] == pytest.approx(100 / 7)
 
 
 def test_best_nights_uses_configured_weights_by_default(monkeypatch, fresh_config, sch):
