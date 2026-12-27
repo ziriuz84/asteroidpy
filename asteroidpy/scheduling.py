@@ -1979,7 +1979,10 @@ def _night_summary(
         "avg_cloud_pct": sum(clouds) / len(clouds),
         "avg_seeing": (sum(seeing) / len(seeing)) if seeing else 6.0,
         "avg_transparency": (
-            (sum(transparency) / len(transparency)) if transparency else 2.0
+            # Keep the fallback at one seventh of the available quality points.
+            (sum(transparency) / len(transparency))
+            if transparency
+            else 7.0
         ),
         "moon_illum": float(observer.moon_illumination(middle)),
         "score": 0.0,
@@ -1994,7 +1997,8 @@ def _score_night(entry: dict[str, Any], weights: dict[str, float]) -> None:
     """
     cloud_quality = 1.0 - entry["avg_cloud_pct"] / 100.0
     seeing_quality = 1.0 - (entry["avg_seeing"] - 1.0) / 7.0
-    transparency_quality = (entry["avg_transparency"] - 1.0) / 7.0
+    # 7Timer codes measure extinction per air mass: 1 is clearest, 8 is haziest.
+    transparency_quality = (8.0 - entry["avg_transparency"]) / 7.0
     moon_quality = 1.0 - entry["moon_illum"]
     entry["score"] = 100.0 * (
         weights["cloud"] * cloud_quality
