@@ -1,8 +1,12 @@
 import os
 from configparser import ConfigParser
+from pathlib import Path
+from unittest.mock import Mock
 
 import platformdirs
 import pytest
+from astropy.coordinates import Angle
+from requests.exceptions import ConnectionError as RequestsConnectionError
 
 import asteroidpy.configuration as cfg
 
@@ -174,6 +178,46 @@ def test_change_mpc_code_updates_file(tmp_home, fresh_config):
     assert "mpc_code = C10" in new_text
 
 
+@pytest.mark.parametrize(
+    ("cos_phi", "sin_phi", "latitude"),
+    [
+        pytest.param(1.0, 0.0, 0.0, id="equator"),
+        pytest.param(0.7, 0.7, 45.0, id="north"),
+        pytest.param(0.7, -0.7, -45.0, id="south"),
+        pytest.param(0.0, 1.0, 90.0, id="pole"),
+    ],
+)
+def test_get_observatory_coordinates(monkeypatch, cos_phi, sin_phi, latitude):
+    lookup = Mock(return_value=(Angle("2h30m"), cos_phi, sin_phi, "Test Observatory"))
+    monkeypatch.setattr(cfg.MPC, "get_observatory_location", lookup)
+
+    lon, lat, altitude, name = cfg.get_observatory_coordinates(" C10\n")
+
+    lookup.assert_called_once_with("C10")
+    assert lon == pytest.approx(37.5)
+    assert lat == pytest.approx(latitude)
+    assert altitude == 0.0
+    assert name == "Test Observatory"
+
+
+@pytest.mark.parametrize(
+    ("code", "error"),
+    [
+        ("00", ValueError("invalid code length")),
+        ("ZZZ", LookupError("unknown observatory")),
+        ("C10", RequestsConnectionError("offline")),
+    ],
+)
+def test_get_observatory_coordinates_propagates_errors(monkeypatch, code, error):
+    lookup = Mock(side_effect=error)
+    monkeypatch.setattr(cfg.MPC, "get_observatory_location", lookup)
+
+    with pytest.raises(type(error)) as exc_info:
+        cfg.get_observatory_coordinates(code)
+
+    assert exc_info.value is error
+
+
 def test_change_obs_name_updates_file(tmp_home, fresh_config):
     write_config_file(
         config_file_canonical(tmp_home), create_minimal_config_text(obs_name="")
@@ -210,14 +254,16 @@ def test_virtual_horizon_configuration_writes_values(tmp_home, fresh_config):
     assert "west_altitude = 9" in new_text
 
 
-def test_virtual_horizon_configuration_missing_key_raises(tmp_home, fresh_config):
+@pytest.mark.parametrize("missing", ["nord", "east", "south", "west"])
+def test_virtual_horizon_configuration_missing_key_raises(
+    tmp_home, fresh_config, missing
+):
     write_config_file(config_file_canonical(tmp_home), create_minimal_config_text())
+    horizon = {"nord": "1", "east": "1", "south": "1", "west": "1"}
+    del horizon[missing]
 
-    with pytest.raises(KeyError, match="nord"):
-        cfg.virtual_horizon_configuration(
-            fresh_config,
-            {"east": "1", "south": "1", "west": "1"},
-        )
+    with pytest.raises(KeyError, match=f"missing: {missing}"):
+        cfg.virtual_horizon_configuration(fresh_config, horizon)
 
 
 def test_print_obs_config_redacts_sensitive_by_default(tmp_home, fresh_config, capsys):
@@ -484,23 +530,44 @@ def test_load_config_migrates_legacy_to_canonical(tmp_home, fresh_config):
 
 
 def test_load_config_initializes_when_missing(tmp_home, fresh_config, monkeypatch):
-    called = {"count": 0}
-
-    def fake_initialize(conf: ConfigParser):
-        called["count"] += 1
-        for sec in list(conf.sections()):
-            conf.remove_section(sec)
-        for sec, defaults in cfg.SECTION_DEFAULTS.items():
-            conf[sec] = dict(defaults)
-
-        cfg.save_config(conf)
-
-    monkeypatch.setattr(cfg, "initialize", fake_initialize)
+    initialize = Mock(wraps=cfg.initialize)
+    monkeypatch.setattr(cfg, "initialize", initialize)
 
     cfg.load_config(fresh_config)
 
-    assert called["count"] >= 1
+    initialize.assert_called_once_with(fresh_config)
     assert os.path.exists(config_file_canonical(tmp_home))
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b"not an INI file\nkey = value\n", id="corrupted"),
+        pytest.param(b"[Extra]\nkey = value\nbroken line\n", id="partially-parsed"),
+        pytest.param(b"[General]\nlang = \xff\n", id="invalid-utf8"),
+        pytest.param(None, id="unreadable"),
+    ],
+)
+def test_load_config_replaces_unusable_file(
+    tmp_home, fresh_config, monkeypatch, contents
+):
+    path = Path(config_file_canonical(tmp_home))
+    path.parent.mkdir(parents=True)
+    if contents is None:
+        path.write_text("[General]\nlang = it\n", encoding="utf-8")
+        monkeypatch.setattr(fresh_config, "read", Mock(side_effect=PermissionError))
+    else:
+        path.write_bytes(contents)
+
+    cfg.load_config(fresh_config)
+
+    expected = ConfigParser()
+    expected.read_dict(cfg.SECTION_DEFAULTS)
+    assert fresh_config == expected
+    persisted = ConfigParser()
+    persisted.read(path, encoding="utf-8")
+    assert persisted == expected
 
 
 def test_change_planner_weights_persists_the_planner_section(tmp_home, fresh_config):
